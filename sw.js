@@ -1,115 +1,89 @@
 // ═══════════════════════════════════════════════════════
-// Service Worker - بوابة جامعة الناجي
+// اسم الكاش - تم تغييره إلى almustafa-v1 لإجبار المتصفح
+// على مسح كاش "جامعة الناجي" القديم وتحميل الملفات الجديدة
 // ═══════════════════════════════════════════════════════
+const CACHE_NAME = 'almustafa-cache-v1';
 
-const CACHE_NAME = 'naji-pwa-v1';
-
-// الملفات الأساسية التي تُخزَّن مؤقتاً عند التثبيت
-const PRECACHE_ASSETS = [
-  './',
-  './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png',
-  'https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700;900&display=swap',
-  'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
+// الملفات الأساسية التي سيتم تخزينها للعمل بدون إنترنت (Offline)
+const ASSETS_TO_CACHE = [
+    './',
+    './index.html',
+    './manifest.json',
+    './icon-192.png',
+    './icon-512.png'
 ];
 
 // ═══════════════════════════════════════════════════════
-// التثبيت: تخزين الملفات الأساسية
+// 1. حدث التثبيت (Install)
 // ═══════════════════════════════════════════════════════
 self.addEventListener('install', (event) => {
-  console.log('[SW] Installing...');
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => {
-        return cache.addAll(PRECACHE_ASSETS).catch((err) => {
-          console.warn('[SW] بعض الملفات فشل تخزينها:', err);
-        });
-      })
-      .then(() => self.skipWaiting())
-  );
+    console.log('✅ [SW] جاري تثبيت Service Worker الجديد...');
+    event.waitUntil(
+        caches.open(CACHE_NAME).then((cache) => {
+            return cache.addAll(ASSETS_TO_CACHE);
+        }).then(() => {
+            // إجبار الـ Service Worker الجديد على العمل فوراً
+            return self.skipWaiting();
+        })
+    );
 });
 
 // ═══════════════════════════════════════════════════════
-// التنشيط: حذف الكاشات القديمة
+// 2. حدث التنشيط (Activate) - مسح الكاش القديم
 // ═══════════════════════════════════════════════════════
 self.addEventListener('activate', (event) => {
-  console.log('[SW] Activating...');
-  event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames
-          .filter((name) => name !== CACHE_NAME)
-          .map((name) => {
-            console.log('[SW] حذف كاش قديم:', name);
-            return caches.delete(name);
-          })
-      );
-    }).then(() => self.clients.claim())
-  );
+    console.log('✅ [SW] جاري تنشيط Service Worker...');
+    event.waitUntil(
+        caches.keys().then((cacheNames) => {
+            return Promise.all(
+                cacheNames.map((cacheName) => {
+                    // إذا وجد كاش قديم لا يطابق الاسم الجديد، احذفه
+                    if (cacheName !== CACHE_NAME) {
+                        console.log('🗑️ [SW] تم حذف الكاش القديم:', cacheName);
+                        return caches.delete(cacheName);
+                    }
+                })
+            );
+        }).then(() => {
+            // السيطرة على جميع الصفحات المفتوحة فوراً
+            return self.clients.claim();
+        })
+    );
 });
 
 // ═══════════════════════════════════════════════════════
-// اعتراض الطلبات
+// 3. حدث جلب البيانات (Fetch) - استراتيجية Network First
 // ═══════════════════════════════════════════════════════
 self.addEventListener('fetch', (event) => {
-  const request = event.request;
+    // تجاهل الطلبات التي ليست من نوع GET (مثل طلبات Supabase POST)
+    if (event.request.method !== 'GET') return;
 
-  // تجاهل الطلبات غير GET
-  if (request.method !== 'GET') return;
+    // تجاهل طلبات Supabase حتى لا يتم تخزينها في الكاش
+    if (event.request.url.includes('supabase.co')) return;
 
-  const url = new URL(request.url);
-
-  // ❌ لا تخزن طلبات Supabase (بيانات حية - تحتاج دائماً الاتصال)
-  if (url.hostname.includes('supabase.co')) return;
-
-  // ❌ لا تخزن طلبات QR Scanner
-  if (url.hostname.includes('unpkg.com')) return;
-
-  // ═══════════════════════════════════════════════════════
-  // استراتيجية: Cache First ثم Network
-  // ═══════════════════════════════════════════════════════
-  event.respondWith(
-    caches.match(request).then((cachedResponse) => {
-      if (cachedResponse) {
-        // تحديث الكاش في الخلفية
-        fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, networkResponse.clone());
-            });
-          }
-        }).catch(() => {});
-        return cachedResponse;
-      }
-
-      // غير موجود في الكاش → اطلبه من الشبكة
-      return fetch(request)
-        .then((networkResponse) => {
-          if (!networkResponse || networkResponse.status !== 200) {
-            return networkResponse;
-          }
-          const responseClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, responseClone);
-          });
-          return networkResponse;
-        })
-        .catch(() => {
-          // فشل الاتصال → إذا كان الطلب صفحة HTML، أعرض index.html من الكاش
-          if (request.headers.get('accept')?.includes('text/html')) {
-            return caches.match('./index.html');
-          }
-        });
-    })
-  );
-});
-// ═══════════════════════════════════════════════════════
-// رسائل من الصفحة الرئيسية
-// ═══════════════════════════════════════════════════════
-self.addEventListener('message', (event) => {
-  if (event.data === 'SKIP_WAITING') {
-    self.skipWaiting();
-  }
+    event.respondWith(
+        fetch(event.request)
+            .then((response) => {
+                // إذا كان الرد سليم، قم بتحديث الكاش به
+                if (response && response.status === 200) {
+                    const responseClone = response.clone();
+                    caches.open(CACHE_NAME).then((cache) => {
+                        cache.put(event.request, responseClone);
+                    });
+                }
+                return response;
+            })
+            .catch(() => {
+                // إذا فشل الاتصال بالإنترنت، جلب الملف من الكاش
+                return caches.match(event.request).then((cachedResponse) => {
+                    if (cachedResponse) {
+                        return cachedResponse;
+                    }
+                    // إذا لم يوجد بالكاش وكان الطلب صفحة HTML، أرجع index.html
+                    if (event.request.headers.get('accept').includes('text/html')) {
+                        return caches.match('./index.html');
+                    }
+                });
+            })
+    );
 });
